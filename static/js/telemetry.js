@@ -72,6 +72,77 @@ async function toggleSession() {
   }
 }
 
+// 3. Reset all live telemetry and chart values
+async function resetAllTelemetry() {
+    const confirmed = confirm(
+        "Reset all live gait measurements and current session data?"
+    );
+
+    if (!confirmed) return;
+
+    const resetBtn = document.getElementById("btn-reset");
+
+    try {
+        resetBtn.disabled = true;
+        resetBtn.innerText = "RESETTING...";
+
+        const response = await fetch("/api/reset", {
+            method: "POST"
+        });
+
+        if (!response.ok) {
+            throw new Error("Reset request failed");
+        }
+
+        isRecording = false;
+
+        // Reset recording controls
+        const recBtn = document.getElementById("btn-record");
+        const recBadge = document.getElementById("rec-status");
+
+        recBtn.innerText = "START RECORDING";
+        recBtn.classList.remove("btn-stop");
+
+        recBadge.innerText = "STANDBY";
+        recBadge.style.color = "#00e5ff";
+
+        // Reset live metric displays
+        document.getElementById("si-val").innerText = "0.0%";
+        document.getElementById("cadence-val").innerHTML =
+            '0.0 <span class="unit">SPM</span>';
+
+        document.getElementById("steps-val").innerText = "0";
+        document.getElementById("l-rom").innerText = "0.0°";
+        document.getElementById("r-rom").innerText = "0.0°";
+
+        document.getElementById("l-phase").innerText = "L: STANCE";
+        document.getElementById("r-phase").innerText = "R: STANCE";
+
+        const siStatus = document.getElementById("si-status");
+        siStatus.innerText = "NOMINAL";
+        siStatus.style.color = "#00e5ff";
+
+        // Reset live chart
+        liveChart.data.datasets.forEach(dataset => {
+            dataset.data = Array(maxPoints).fill(null);
+        });
+
+        liveChart.update("none");
+
+        // Reset subject identifier
+        document.getElementById("patient-input").value = "Subject_01";
+
+        console.log("[AEGIS-GAIT] All live telemetry reset.");
+
+    } catch (error) {
+        console.error("[AEGIS-GAIT] Reset error:", error);
+        alert("Unable to reset telemetry. Check the Flask server.");
+    } finally {
+        resetBtn.disabled = false;
+        resetBtn.innerText = "RESET ALL";
+    }
+}
+
 // 3. Telemetry Sync Loop (30 Hz)
 setInterval(async () => {
   try {
@@ -106,3 +177,177 @@ setInterval(async () => {
     console.error("Telemetry sync error:", err);
   }
 }, 33);
+async function scanCameras() {
+    const select = document.getElementById("camera-select");
+    const status = document.getElementById("camera-status");
+
+    status.innerText = "SCANNING...";
+
+    try {
+        const response = await fetch("/api/cameras");
+        const data = await response.json();
+
+        select.innerHTML = '<option value="">Select camera...</option>';
+
+        data.cameras.forEach(camera => {
+            const option = document.createElement("option");
+            option.value = camera.index;
+            option.textContent = camera.name;
+            select.appendChild(option);
+        });
+
+        status.innerText = data.cameras.length
+            ? "CAMERAS FOUND"
+            : "NO CAMERAS FOUND";
+
+    } catch (error) {
+        status.innerText = "SCAN FAILED";
+        console.error(error);
+    }
+}
+
+async function connectCamera() {
+    const index = document.getElementById("camera-select").value;
+    const status = document.getElementById("camera-status");
+
+    if (index === "") {
+        alert("Select a camera first.");
+        return;
+    }
+
+    status.innerText = "CONNECTING...";
+
+    try {
+        const response = await fetch("/api/camera/select", {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json"
+            },
+            body: JSON.stringify({
+                index: Number(index)
+            })
+        });
+
+        const result = await response.json();
+
+        if (!response.ok) {
+            throw new Error(result.error || "Camera connection failed");
+        }
+
+        status.innerText = "CAMERA CONNECTED";
+
+        // Refresh the video feed.
+        document.getElementById("video-feed").src =
+            "/video_feed?t=" + Date.now();
+
+    } catch (error) {
+        status.innerText = "CONNECTION FAILED";
+        alert(error.message);
+    }
+}
+
+window.addEventListener("DOMContentLoaded", scanCameras);
+
+// =========================================================
+// AEGIS-GAIT CAMERA SELECTION
+// =========================================================
+
+async function scanCameras() {
+    const select = document.getElementById("camera-select");
+    const status = document.getElementById("camera-status");
+    const scanButton = document.getElementById("btn-scan-camera");
+
+    status.textContent = "SCANNING DEVICES...";
+    scanButton.disabled = true;
+
+    try {
+        const response = await fetch("/api/cameras");
+
+        if (!response.ok) {
+            throw new Error("Camera scan failed");
+        }
+
+        const data = await response.json();
+
+        select.innerHTML = '<option value="">Select camera...</option>';
+
+        data.cameras.forEach(device => {
+            const option = document.createElement("option");
+
+            option.value = device.index;
+            option.textContent = device.name;
+
+            select.appendChild(option);
+        });
+
+        status.textContent = data.cameras.length
+            ? `${data.cameras.length} CAMERA(S) FOUND`
+            : "NO CAMERAS FOUND";
+
+    } catch (error) {
+        console.error("[CAMERA SCAN]", error);
+        status.textContent = "SCAN FAILED";
+    } finally {
+        scanButton.disabled = false;
+    }
+}
+
+
+// =========================================================
+// CONNECT SELECTED CAMERA
+// =========================================================
+
+async function connectCamera() {
+    const select = document.getElementById("camera-select");
+    const status = document.getElementById("camera-status");
+    const connectButton = document.getElementById("btn-connect-camera");
+
+    if (select.value === "") {
+        alert("Please select a camera device first.");
+        return;
+    }
+
+    status.textContent = "CONNECTING...";
+    connectButton.disabled = true;
+
+    try {
+        const response = await fetch("/api/camera/select", {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json"
+            },
+            body: JSON.stringify({
+                index: Number(select.value)
+            })
+        });
+
+        const result = await response.json();
+
+        if (!response.ok) {
+            throw new Error(result.error || "Connection failed");
+        }
+
+        status.textContent =
+            `CAMERA ${result.camera_index} CONNECTED`;
+
+        // Refresh the MJPEG feed.
+        const video = document.getElementById("video-feed");
+        video.src = "/video_feed?t=" + Date.now();
+
+        console.log("[AEGIS-GAIT] Camera connected:", result);
+
+    } catch (error) {
+        console.error("[CAMERA CONNECTION]", error);
+        status.textContent = "CONNECTION FAILED";
+        alert(error.message);
+
+    } finally {
+        connectButton.disabled = false;
+    }
+}
+
+
+// Automatically scan devices when the dashboard loads.
+document.addEventListener("DOMContentLoaded", () => {
+    scanCameras();
+});

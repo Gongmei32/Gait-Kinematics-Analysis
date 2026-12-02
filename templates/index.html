@@ -21,6 +21,24 @@
       </div>
     </header>
 
+<div class="camera-panel glass-card">
+    <label for="camera-select">CAMERA DEVICE</label>
+
+    <select id="camera-select">
+        <option value="">Select camera...</option>
+    </select>
+
+    <button class="btn" id="btn-scan-camera" onclick="scanCameras()">
+        SCAN DEVICES
+    </button>
+
+    <button class="btn" id="btn-connect-camera" onclick="connectCamera()">
+        CONNECT
+    </button>
+
+    <span id="camera-status">CAMERA DISCONNECTED</span>
+</div>
+
     <!-- Tab 1: Live HUD Capture -->
     <main id="tab-live" class="tab-content active">
       <div class="control-strip glass-card">
@@ -28,17 +46,32 @@
           <label>SUBJECT IDENTIFIER</label>
           <input type="text" id="patient-input" value="Subject_01" placeholder="Enter Subject / Patient ID">
         </div>
-        <div class="btn-group">
-          <button class="btn btn-record" id="btn-record" onclick="toggleSession()">START RECORDING</button>
-          <span class="record-badge" id="rec-status">STANDBY</span>
-        </div>
-      </div>
+<div class="btn-group">
+    <button class="btn btn-record"
+            id="btn-record"
+            onclick="toggleSession()">
+        START RECORDING
+    </button>
+
+    <button class="btn"
+            id="btn-reset"
+            onclick="resetAllTelemetry()">
+        RESET ALL
+    </button>
+
+    <span class="record-badge" id="rec-status">STANDBY</span>
+</div>
 
       <div class="workspace-grid">
         <div class="stream-panel glass-card">
           <div class="panel-tag">OPTICAL KINEMATICS STREAM</div>
           <div class="video-wrapper">
-            <img src="{{ url_for('video_feed') }}" alt="Gait Optical Stream" class="video-stream">
+            <img
+    id="video-feed"
+    src="{{ url_for('video_feed') }}"
+    alt="Gait Optical Stream"
+    class="video-stream"
+>
           </div>
         </div>
 
