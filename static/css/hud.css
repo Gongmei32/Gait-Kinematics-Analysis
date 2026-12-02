@@ -774,3 +774,149 @@ button {
     font-size: 0.85rem;
   }
 }
+
+/* =========================================
+   AEGIS-GAIT — FIXED DASHBOARD LAYOUT
+========================================= */
+
+/* Prevent content from changing parent dimensions */
+.workspace-grid,
+.telemetry-dock,
+.stream-panel,
+.stat-card,
+.chart-panel,
+.dossier-card {
+    min-width: 0;
+    box-sizing: border-box;
+}
+
+/* Fixed telemetry card dimensions */
+.stat-card {
+    height: 125px;
+    min-height: 125px;
+    max-height: 125px;
+    overflow: hidden;
+}
+
+/* Fixed metric value area */
+.card-value {
+    height: 46px;
+    min-height: 46px;
+    max-height: 46px;
+    display: flex;
+    align-items: center;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
+}
+
+/* Prevent changing text from expanding cards */
+.card-label,
+.card-sub,
+.status-indicator {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+/* Stable ROM values */
+.rom-row {
+    min-height: 24px;
+    white-space: nowrap;
+    overflow: hidden;
+    font-variant-numeric: tabular-nums;
+}
+
+/* Fixed workspace proportions */
+.workspace-grid {
+    grid-template-columns: minmax(0, 1.8fr) minmax(300px, 0.85fr);
+    align-items: start;
+}
+
+/* Stable camera viewport */
+.video-wrapper {
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    height: auto;
+    overflow: hidden;
+}
+
+.video-stream {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+}
+
+/* Fixed chart dimensions */
+.chart-panel {
+    height: 250px;
+    min-height: 250px;
+    max-height: 250px;
+    overflow: hidden;
+}
+
+.chart-container {
+    height: 185px;
+    min-height: 185px;
+    max-height: 185px;
+}
+
+/* Fixed dossier dimensions */
+.dossier-card {
+    height: 280px;
+    min-height: 280px;
+    max-height: 280px;
+    overflow: hidden;
+}
+
+.dossier-chart-container {
+    height: 215px;
+    min-height: 215px;
+    max-height: 215px;
+}
+
+/* Prevent button resizing */
+.btn {
+    min-width: 125px;
+    min-height: 36px;
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+
+/* Stable numerical displays */
+.sum-val,
+.card-value,
+.rom-row {
+    font-variant-numeric: tabular-nums;
+}
+
+/* Keep responsive layout predictable */
+@media (max-width: 1000px) {
+    .workspace-grid {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .stat-card {
+        height: 125px;
+        min-height: 125px;
+        max-height: 125px;
+    }
+}
+
+@media (max-width: 650px) {
+    .workspace-grid {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .telemetry-dock {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .stat-card {
+        height: 125px;
+        min-height: 125px;
+        max-height: 125px;
+    }
+}

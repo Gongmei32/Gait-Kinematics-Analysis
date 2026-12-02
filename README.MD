@@ -127,50 +127,56 @@ flowchart TD
     style Q fill:#102a43,stroke:#ff5252,color:#fff
 ```
 
-### Biomechanical Calculations
+##### Mathematical Formulation
 
-**A. Knee Joint Angle**
+### 1. Knee Joint Angle
 
-The interior knee angle is estimated using three pose landmarks:
+The knee angle is calculated using three body landmarks: hip (A), knee (B), and ankle (C).
 
-\[
+$$
 \theta = \cos^{-1}\left(
-\frac{\vec{BA}\cdot\vec{BC}}
-{\|\vec{BA}\|\|\vec{BC}\|}
+\frac{(A-B)\cdot(C-B)}
+{\|A-B\|\|C-B\|}
 \right)
-\]
+$$
 
-**B. Range of Motion (ROM)**
+### 2. Range of Motion (ROM)
 
-\[
-ROM = \theta_{\max}-\theta_{\min}
-\]
+ROM represents the difference between the maximum and minimum joint angles during the observation period.
 
-The interpretation of the ROM measurement depends on the observation window and gait-phase segmentation.
+$$
+ROM = \theta_{\max} - \theta_{\min}
+$$
 
-**C. Robinson's Symmetry Index**
+### 3. Symmetry Index (SI)
 
-\[
-SI = \frac{|X_L-X_R|}
-{0.5(X_L+X_R)}\times100
-\]
+The symmetry index measures the percentage difference between the left and right measurements.
+
+$$
+SI(\%) =
+\frac{|X_L-X_R|}
+{\frac{X_L+X_R}{2}}
+\times 100
+$$
 
 Where:
+- \(X_L\) = Left-side measurement
+- \(X_R\) = Right-side measurement
 
-- \(X_L\) = Left-side measurement.
-- \(X_R\) = Right-side measurement.
+### 4. Cadence
 
-The index expresses relative differences between corresponding limb measurements.
+Cadence represents the number of steps taken per minute.
 
-**D. Cadence**
+$$
+Cadence =
+\frac{N_{\text{steps}}}{T_{\text{seconds}}}
+\times 60
+$$
 
-\[
-Cadence = \frac{\text{Number of Steps}}{\text{Time in Seconds}}\times60
-\]
+Where:
+- \(N_{\text{steps}}\) = Number of detected steps
+- \(T_{\text{seconds}}\) = Observation duration in seconds
 
-Unit: Steps Per Minute (SPM).
-
----
 
 ## 4. Session Recording and Historical Analysis
 
