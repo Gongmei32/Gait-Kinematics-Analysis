@@ -1,79 +1,182 @@
+
+"use strict";
+
+// =========================================================
+// AEGIS-GAIT | LIVE TELEMETRY
+// =========================================================
+
 let isRecording = false;
 
-// 1. Live Knee Flexion Waveform Chart
-const ctx = document.getElementById('liveChart').getContext('2d');
 const maxPoints = 40;
-const liveChart = new Chart(ctx, {
-  type: 'line',
-  data: {
-    labels: Array(maxPoints).fill(''),
-    datasets: [
-      {
-        label: 'Left Knee (°)',
-        data: Array(maxPoints).fill(180),
-        borderColor: '#00e5ff',
-        borderWidth: 2,
-        tension: 0.3,
-        pointRadius: 0
-      },
-      {
-        label: 'Right Knee (°)',
-        data: Array(maxPoints).fill(180),
-        borderColor: '#ffb300',
-        borderWidth: 2,
-        tension: 0.3,
-        pointRadius: 0
-      }
-    ]
-  },
-  options: {
-    responsive: true,
-    maintainAspectRatio: false,
-    animation: false,
-    scales: {
-      y: { min: 80, max: 185, grid: { color: 'rgba(255,255,255,0.06)' }, ticks: { color: '#64748b' } },
-      x: { grid: { display: false } }
-    },
-    plugins: {
-      legend: { labels: { color: '#94a3b8', font: { family: 'JetBrains Mono' } } }
-    }
-  }
-});
+let telemetryRequestActive = false;
 
-// 2. Start / Stop Session Recording
-async function toggleSession() {
-  const patient = document.getElementById('patient-input').value.trim() || 'Subject_01';
-  const recBtn = document.getElementById('btn-record');
-  const recBadge = document.getElementById('rec-status');
+// =========================================================
+// 1. LIVE KNEE FLEXION CHART
+// =========================================================
 
-  if (!isRecording) {
-    const res = await fetch('/api/session/start', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ patient_name: patient })
+const liveCanvas = document.getElementById("liveChart");
+
+let liveChart = null;
+
+if (liveCanvas && typeof Chart !== "undefined") {
+    liveChart = new Chart(liveCanvas.getContext("2d"), {
+        type: "line",
+
+        data: {
+            labels: Array(maxPoints).fill(""),
+
+            datasets: [
+                {
+                    label: "Left Knee (°)",
+                    data: Array(maxPoints).fill(null),
+                    borderColor: "#00d9f5",
+                    borderWidth: 2,
+                    tension: 0.3,
+                    pointRadius: 0
+                },
+                {
+                    label: "Right Knee (°)",
+                    data: Array(maxPoints).fill(null),
+                    borderColor: "#ffbf5e",
+                    borderWidth: 2,
+                    tension: 0.3,
+                    pointRadius: 0
+                }
+            ]
+        },
+
+        options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            animation: false,
+
+            interaction: {
+                intersect: false,
+                mode: "index"
+            },
+
+            scales: {
+                y: {
+                    min: 80,
+                    max: 185,
+                    grid: {
+                        color: "rgba(255,255,255,0.06)"
+                    },
+                    ticks: {
+                        color: "#91a2b8"
+                    }
+                },
+
+                x: {
+                    grid: {
+                        display: false
+                    },
+                    ticks: {
+                        display: false
+                    }
+                }
+            },
+
+            plugins: {
+                legend: {
+                    labels: {
+                        color: "#91a2b8",
+                        font: {
+                            family: "JetBrains Mono"
+                        }
+                    }
+                }
+            }
+        }
     });
-    if (res.ok) {
-      isRecording = true;
-      recBtn.innerText = 'STOP RECORDING & LOG';
-      recBtn.classList.add('btn-stop');
-      recBadge.innerText = 'LOGGING TELEMETRY';
-      recBadge.style.color = '#ff3366';
-    }
-  } else {
-    const res = await fetch('/api/session/stop', { method: 'POST' });
-    if (res.ok) {
-      const data = await res.json();
-      isRecording = false;
-      recBtn.innerText = 'START RECORDING';
-      recBtn.classList.remove('btn-stop');
-      recBadge.innerText = data.csv_file ? `LOGGED: ${data.csv_file}` : 'SESSION COMPLETE';
-      recBadge.style.color = '#00e5ff';
-    }
-  }
 }
 
-// 3. Reset all live telemetry and chart values
+// =========================================================
+// 2. SESSION RECORDING
+// =========================================================
+
+async function toggleSession() {
+
+    const patientInput = document.getElementById("patient-input");
+    const recBtn = document.getElementById("btn-record");
+    const recBadge = document.getElementById("rec-status");
+
+    if (!recBtn || !recBadge) {
+        console.error("[AEGIS-GAIT] Recording controls not found.");
+        return;
+    }
+
+    const patient = patientInput?.value.trim() || "Subject_01";
+
+    recBtn.disabled = true;
+
+    try {
+
+        if (!isRecording) {
+
+            const response = await fetch("/api/session/start", {
+                method: "POST",
+                headers: {
+                    "Content-Type": "application/json"
+                },
+                body: JSON.stringify({
+                    patient_name: patient
+                })
+            });
+
+            if (!response.ok) {
+                throw new Error("Unable to start recording.");
+            }
+
+            isRecording = true;
+
+            recBtn.innerText = "STOP RECORDING & LOG";
+            recBtn.classList.add("btn-stop");
+
+            recBadge.innerText = "LOGGING TELEMETRY";
+            recBadge.style.color = "#ff5577";
+
+        } else {
+
+            const response = await fetch("/api/session/stop", {
+                method: "POST"
+            });
+
+            if (!response.ok) {
+                throw new Error("Unable to stop recording.");
+            }
+
+            const data = await response.json();
+
+            isRecording = false;
+
+            recBtn.innerText = "START RECORDING";
+            recBtn.classList.remove("btn-stop");
+
+            recBadge.innerText = data.csv_file
+                ? `LOGGED: ${data.csv_file}`
+                : "SESSION COMPLETE";
+
+            recBadge.style.color = "#00d9f5";
+        }
+
+    } catch (error) {
+
+        console.error("[AEGIS-GAIT] Recording error:", error);
+        alert(error.message);
+
+    } finally {
+
+        recBtn.disabled = false;
+    }
+}
+
+// =========================================================
+// 3. RESET LIVE TELEMETRY
+// =========================================================
+
 async function resetAllTelemetry() {
+
     const confirmed = confirm(
         "Reset all live gait measurements and current session data?"
     );
@@ -83,141 +186,271 @@ async function resetAllTelemetry() {
     const resetBtn = document.getElementById("btn-reset");
 
     try {
-        resetBtn.disabled = true;
-        resetBtn.innerText = "RESETTING...";
+
+        if (resetBtn) {
+            resetBtn.disabled = true;
+            resetBtn.innerText = "RESETTING...";
+        }
 
         const response = await fetch("/api/reset", {
             method: "POST"
         });
 
         if (!response.ok) {
-            throw new Error("Reset request failed");
+            throw new Error("Reset request failed.");
         }
 
         isRecording = false;
 
-        // Reset recording controls
+        // Recording controls
         const recBtn = document.getElementById("btn-record");
         const recBadge = document.getElementById("rec-status");
 
-        recBtn.innerText = "START RECORDING";
-        recBtn.classList.remove("btn-stop");
+        if (recBtn) {
+            recBtn.innerText = "START RECORDING";
+            recBtn.classList.remove("btn-stop");
+            recBtn.disabled = false;
+        }
 
-        recBadge.innerText = "STANDBY";
-        recBadge.style.color = "#00e5ff";
+        if (recBadge) {
+            recBadge.innerText = "STANDBY";
+            recBadge.style.color = "#00d9f5";
+        }
 
-        // Reset live metric displays
-        document.getElementById("si-val").innerText = "0.0%";
-        document.getElementById("cadence-val").innerHTML =
-            '0.0 <span class="unit">SPM</span>';
+        // Metric displays
+        const setText = (id, value) => {
+            const element = document.getElementById(id);
+            if (element) element.innerText = value;
+        };
 
-        document.getElementById("steps-val").innerText = "0";
-        document.getElementById("l-rom").innerText = "0.0°";
-        document.getElementById("r-rom").innerText = "0.0°";
+        setText("si-val", "0.0%");
+        setText("steps-val", "0");
+        setText("l-rom", "0.0°");
+        setText("r-rom", "0.0°");
+        setText("l-phase", "L: STANCE");
+        setText("r-phase", "R: STANCE");
 
-        document.getElementById("l-phase").innerText = "L: STANCE";
-        document.getElementById("r-phase").innerText = "R: STANCE";
+        const cadence = document.getElementById("cadence-val");
+
+        if (cadence) {
+            cadence.innerHTML = '0.0 <span class="unit">SPM</span>';
+        }
 
         const siStatus = document.getElementById("si-status");
-        siStatus.innerText = "NOMINAL";
-        siStatus.style.color = "#00e5ff";
 
-        // Reset live chart
-        liveChart.data.datasets.forEach(dataset => {
-            dataset.data = Array(maxPoints).fill(null);
-        });
+        if (siStatus) {
+            siStatus.innerText = "NOMINAL";
+            siStatus.style.color = "#00d9f5";
+        }
 
-        liveChart.update("none");
+        // Chart reset
+        if (liveChart) {
 
-        // Reset subject identifier
-        document.getElementById("patient-input").value = "Subject_01";
+            liveChart.data.datasets.forEach(dataset => {
+                dataset.data = Array(maxPoints).fill(null);
+            });
 
-        console.log("[AEGIS-GAIT] All live telemetry reset.");
+            liveChart.update("none");
+        }
+
+        // Subject reset
+        const patientInput = document.getElementById("patient-input");
+
+        if (patientInput) {
+            patientInput.value = "Subject_01";
+        }
+
+        console.log("[AEGIS-GAIT] Live telemetry reset.");
 
     } catch (error) {
+
         console.error("[AEGIS-GAIT] Reset error:", error);
         alert("Unable to reset telemetry. Check the Flask server.");
+
     } finally {
-        resetBtn.disabled = false;
-        resetBtn.innerText = "RESET ALL";
+
+        if (resetBtn) {
+            resetBtn.disabled = false;
+            resetBtn.innerText = "RESET ALL";
+        }
     }
 }
 
-// 3. Telemetry Sync Loop (30 Hz)
-setInterval(async () => {
-  try {
-    const res = await fetch('/api/telemetry');
-    const data = await res.json();
+// =========================================================
+// 4. TELEMETRY SYNC
+// Polling interval: 100 ms (10 Hz)
+// =========================================================
 
-    document.getElementById('si-val').innerText = `${data.knee_si}%`;
-    document.getElementById('cadence-val').innerHTML = `${data.cadence_spm} <span class="unit">SPM</span>`;
-    document.getElementById('steps-val').innerText = data.step_count;
-    document.getElementById('l-rom').innerText = `${data.l_peak_rom}°`;
-    document.getElementById('r-rom').innerText = `${data.r_peak_rom}°`;
-    document.getElementById('l-phase').innerText = `L: ${data.l_state}`;
-    document.getElementById('r-phase').innerText = `R: ${data.r_state}`;
+async function syncTelemetry() {
 
-    const siEl = document.getElementById('si-status');
-    if (data.knee_si <= 8.0) {
-      siEl.innerText = "NOMINAL"; siEl.style.color = "#00e5ff";
-    } else if (data.knee_si <= 15.0) {
-      siEl.innerText = "DRIFT DETECTED"; siEl.style.color = "#ffb300";
-    } else {
-      siEl.innerText = "ASYMMETRIC BIAS"; siEl.style.color = "#ff3366";
-    }
+    if (telemetryRequestActive) return;
 
-    if (data.legs_visible) {
-      liveChart.data.datasets[0].data.push(data.l_knee_angle);
-      liveChart.data.datasets[0].data.shift();
-      liveChart.data.datasets[1].data.push(data.r_knee_angle);
-      liveChart.data.datasets[1].data.shift();
-      liveChart.update();
-    }
-  } catch (err) {
-    console.error("Telemetry sync error:", err);
-  }
-}, 33);
-async function scanCameras() {
-    const select = document.getElementById("camera-select");
-    const status = document.getElementById("camera-status");
-
-    status.innerText = "SCANNING...";
+    telemetryRequestActive = true;
 
     try {
-        const response = await fetch("/api/cameras");
+
+        const response = await fetch("/api/telemetry", {
+            cache: "no-store"
+        });
+
+        if (!response.ok) {
+            throw new Error(`Telemetry HTTP ${response.status}`);
+        }
+
         const data = await response.json();
 
-        select.innerHTML = '<option value="">Select camera...</option>';
+        const setText = (id, value) => {
+            const element = document.getElementById(id);
+            if (element) element.innerText = value;
+        };
 
-        data.cameras.forEach(camera => {
+        setText("si-val", `${data.knee_si}%`);
+
+        const cadence = document.getElementById("cadence-val");
+
+        if (cadence) {
+            cadence.innerHTML =
+                `${data.cadence_spm} <span class="unit">SPM</span>`;
+        }
+
+        setText("steps-val", data.step_count);
+        setText("l-rom", `${data.l_peak_rom}°`);
+        setText("r-rom", `${data.r_peak_rom}°`);
+
+        setText("l-phase", `L: ${data.l_state}`);
+        setText("r-phase", `R: ${data.r_state}`);
+
+        // Symmetry status
+        const siElement = document.getElementById("si-status");
+
+        if (siElement) {
+
+            if (data.knee_si <= 8.0) {
+
+                siElement.innerText = "NOMINAL";
+                siElement.style.color = "#39d99a";
+
+            } else if (data.knee_si <= 15.0) {
+
+                siElement.innerText = "DRIFT DETECTED";
+                siElement.style.color = "#ffbf5e";
+
+            } else {
+
+                siElement.innerText = "ASYMMETRIC BIAS";
+                siElement.style.color = "#ff5577";
+            }
+        }
+
+        // Knee waveform
+        if (data.legs_visible && liveChart) {
+
+            const left = liveChart.data.datasets[0].data;
+            const right = liveChart.data.datasets[1].data;
+
+            left.push(data.l_knee_angle);
+            left.shift();
+
+            right.push(data.r_knee_angle);
+            right.shift();
+
+            liveChart.update("none");
+        }
+
+    } catch (error) {
+
+        console.error("[AEGIS-GAIT] Telemetry sync error:", error);
+
+    } finally {
+
+        telemetryRequestActive = false;
+    }
+}
+
+// =========================================================
+// 5. CAMERA SCANNING
+// =========================================================
+
+async function scanCameras() {
+
+    const select = document.getElementById("camera-select");
+    const status = document.getElementById("camera-status");
+    const scanButton = document.getElementById("btn-scan-camera");
+
+    if (!select || !status) {
+        console.warn("[AEGIS-GAIT] Camera selection controls missing.");
+        return;
+    }
+
+    status.innerText = "SCANNING DEVICES...";
+
+    if (scanButton) scanButton.disabled = true;
+
+    try {
+
+        const response = await fetch("/api/cameras", {
+            cache: "no-store"
+        });
+
+        if (!response.ok) {
+            throw new Error("Camera scan failed.");
+        }
+
+        const data = await response.json();
+
+        select.innerHTML =
+            '<option value="">Select camera...</option>';
+
+        (data.cameras || []).forEach(device => {
+
             const option = document.createElement("option");
-            option.value = camera.index;
-            option.textContent = camera.name;
+
+            option.value = device.index;
+            option.textContent = device.name;
+
             select.appendChild(option);
         });
 
-        status.innerText = data.cameras.length
-            ? "CAMERAS FOUND"
+        status.innerText = data.cameras?.length
+            ? `${data.cameras.length} CAMERA(S) FOUND`
             : "NO CAMERAS FOUND";
 
     } catch (error) {
+
+        console.error("[AEGIS-GAIT] Camera scan:", error);
         status.innerText = "SCAN FAILED";
-        console.error(error);
+
+    } finally {
+
+        if (scanButton) scanButton.disabled = false;
     }
 }
 
+// =========================================================
+// 6. CONNECT SELECTED CAMERA
+// =========================================================
+
 async function connectCamera() {
-    const index = document.getElementById("camera-select").value;
+
+    const select = document.getElementById("camera-select");
     const status = document.getElementById("camera-status");
+    const connectButton = document.getElementById("btn-connect-camera");
+
+    if (!select || !status) return;
+
+    const index = select.value;
 
     if (index === "") {
-        alert("Select a camera first.");
+        alert("Please select a camera first.");
         return;
     }
 
     status.innerText = "CONNECTING...";
 
+    if (connectButton) connectButton.disabled = true;
+
     try {
+
         const response = await fetch("/api/camera/select", {
             method: "POST",
             headers: {
@@ -231,123 +464,51 @@ async function connectCamera() {
         const result = await response.json();
 
         if (!response.ok) {
-            throw new Error(result.error || "Camera connection failed");
+            throw new Error(result.error || "Camera connection failed.");
         }
 
-        status.innerText = "CAMERA CONNECTED";
+        status.innerText =
+            `CAMERA ${result.camera_index ?? index} CONNECTED`;
 
-        // Refresh the video feed.
-        document.getElementById("video-feed").src =
-            "/video_feed?t=" + Date.now();
-
-    } catch (error) {
-        status.innerText = "CONNECTION FAILED";
-        alert(error.message);
-    }
-}
-
-window.addEventListener("DOMContentLoaded", scanCameras);
-
-// =========================================================
-// AEGIS-GAIT CAMERA SELECTION
-// =========================================================
-
-async function scanCameras() {
-    const select = document.getElementById("camera-select");
-    const status = document.getElementById("camera-status");
-    const scanButton = document.getElementById("btn-scan-camera");
-
-    status.textContent = "SCANNING DEVICES...";
-    scanButton.disabled = true;
-
-    try {
-        const response = await fetch("/api/cameras");
-
-        if (!response.ok) {
-            throw new Error("Camera scan failed");
-        }
-
-        const data = await response.json();
-
-        select.innerHTML = '<option value="">Select camera...</option>';
-
-        data.cameras.forEach(device => {
-            const option = document.createElement("option");
-
-            option.value = device.index;
-            option.textContent = device.name;
-
-            select.appendChild(option);
-        });
-
-        status.textContent = data.cameras.length
-            ? `${data.cameras.length} CAMERA(S) FOUND`
-            : "NO CAMERAS FOUND";
-
-    } catch (error) {
-        console.error("[CAMERA SCAN]", error);
-        status.textContent = "SCAN FAILED";
-    } finally {
-        scanButton.disabled = false;
-    }
-}
-
-
-// =========================================================
-// CONNECT SELECTED CAMERA
-// =========================================================
-
-async function connectCamera() {
-    const select = document.getElementById("camera-select");
-    const status = document.getElementById("camera-status");
-    const connectButton = document.getElementById("btn-connect-camera");
-
-    if (select.value === "") {
-        alert("Please select a camera device first.");
-        return;
-    }
-
-    status.textContent = "CONNECTING...";
-    connectButton.disabled = true;
-
-    try {
-        const response = await fetch("/api/camera/select", {
-            method: "POST",
-            headers: {
-                "Content-Type": "application/json"
-            },
-            body: JSON.stringify({
-                index: Number(select.value)
-            })
-        });
-
-        const result = await response.json();
-
-        if (!response.ok) {
-            throw new Error(result.error || "Connection failed");
-        }
-
-        status.textContent =
-            `CAMERA ${result.camera_index} CONNECTED`;
-
-        // Refresh the MJPEG feed.
+        // Refresh MJPEG feed
         const video = document.getElementById("video-feed");
-        video.src = "/video_feed?t=" + Date.now();
+
+        if (video) {
+            video.src = `/video_feed?t=${Date.now()}`;
+        } else {
+            console.warn("[AEGIS-GAIT] video-feed element not found.");
+        }
 
         console.log("[AEGIS-GAIT] Camera connected:", result);
 
     } catch (error) {
-        console.error("[CAMERA CONNECTION]", error);
-        status.textContent = "CONNECTION FAILED";
+
+        console.error("[AEGIS-GAIT] Camera connection:", error);
+
+        status.innerText = "CONNECTION FAILED";
+
         alert(error.message);
 
     } finally {
-        connectButton.disabled = false;
+
+        if (connectButton) connectButton.disabled = false;
     }
 }
 
+// =========================================================
+// 7. INITIALISE DASHBOARD
+// =========================================================
 
-// Automatically scan devices when the dashboard loads.
 document.addEventListener("DOMContentLoaded", () => {
+
+    console.log("[AEGIS-GAIT] Dashboard initialising...");
+
+    // Scan cameras once
     scanCameras();
+
+    // Start telemetry polling
+    syncTelemetry();
+
+    window.setInterval(syncTelemetry, 100);
+
 });
