@@ -1,4 +1,19 @@
+from io import BytesIO
+from flask import send_file
 
+from reportlab.lib import colors
+from reportlab.lib.enums import TA_CENTER
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+from reportlab.lib.units import mm
+from reportlab.platypus import (
+    SimpleDocTemplate,
+    Paragraph,
+    Spacer,
+    Table,
+    TableStyle,
+    PageBreak
+)
 import os
 import csv
 import glob
@@ -9,24 +24,28 @@ from datetime import datetime
 import cv2
 import numpy as np
 import mediapipe.python.solutions.pose as mp_pose
+
 from flask import Flask, render_template, Response, request, jsonify
 
+from src.analysis.gait_events import GaitEventTracker
+from src.utils.gndd_reference import load_gndd_reference
+
+
 app = Flask(__name__)
+
 
 # =========================================================
 # PERFORMANCE CONFIGURATION
 # =========================================================
 
 CAMERA_INDEXES = [1, 2, 3, 0]
+
 CAMERA_WIDTH = 1280
 CAMERA_HEIGHT = 720
 
-# MediaPipe receives a smaller frame to reduce CPU workload.
 PROCESS_WIDTH = 640
 PROCESS_HEIGHT = 360
 
-# Pose inference is deliberately capped independently of
-# camera capture and browser streaming.
 TARGET_INFERENCE_FPS = 15.0
 TARGET_STREAM_FPS = 25.0
 
@@ -36,8 +55,14 @@ VISIBILITY_THRESHOLD = 0.35
 MIN_STEP_INTERVAL = 0.35
 MAX_STEP_INTERVAL = 3.5
 
+# Experimental normalized knee-lift hysteresis thresholds.
+# These are engineering starting values, not clinical cut-offs.
+KNEE_LIFT_ONSET_RATIO = 0.06
+KNEE_LIFT_RELEASE_RATIO = 0.03
+
 INFERENCE_INTERVAL = 1.0 / TARGET_INFERENCE_FPS
 STREAM_INTERVAL = 1.0 / TARGET_STREAM_FPS
+
 
 # =========================================================
 # SHARED STATE AND THREAD SYNCHRONISATION
@@ -45,10 +70,12 @@ STREAM_INTERVAL = 1.0 / TARGET_STREAM_FPS
 
 camera = None
 
+camera_lock = threading.Lock()
 frame_lock = threading.Lock()
 telemetry_lock = threading.Lock()
 session_lock = threading.Lock()
 jpeg_lock = threading.Lock()
+gait_event_lock = threading.Lock()
 
 latest_raw_frame = None
 latest_raw_sequence = 0
@@ -74,6 +101,9 @@ telemetry_state = {
     "step_count": 0,
     "cadence_spm": 0.0,
     "legs_visible": False,
+    "pose_visibility": 0.0,
+    "l_knee_lift_ratio": 0.0,
+    "r_knee_lift_ratio": 0.0,
     "is_recording": False
 }
 
@@ -81,6 +111,14 @@ active_session_log = []
 
 start_session_time = time.time()
 last_step_time = 0.0
+
+# Per-leg stance baselines for normalized vertical knee displacement.
+# Owned by the inference worker; reset at session/reset boundaries.
+left_knee_baseline = None
+right_knee_baseline = None
+
+gait_event_tracker = GaitEventTracker()
+
 
 # =========================================================
 # MEDIA PIPE INITIALISATION
@@ -94,6 +132,7 @@ pose = mp_pose.Pose(
     min_detection_confidence=0.5,
     min_tracking_confidence=0.5
 )
+
 
 # =========================================================
 # VISUAL PALETTE
@@ -147,6 +186,618 @@ def compute_symmetry_index(left_val, right_val):
     return float(
         abs(left_val - right_val) / mean_val * 100.0
     )
+
+
+def normalized_knee_vertical_ratio(hip, knee, ankle):
+    """
+    Return normalized vertical hip-to-knee displacement.
+
+    Image y increases downwards. A lifted knee therefore produces a
+    smaller ratio. Normalising by hip-to-ankle length reduces sensitivity
+    to subject scale and camera distance, but does not remove perspective
+    or out-of-plane motion error.
+    """
+    leg_length = float(np.linalg.norm(
+        np.asarray(hip, dtype=np.float32) -
+        np.asarray(ankle, dtype=np.float32)
+    ))
+
+    if leg_length < 1e-6:
+        return 0.0
+
+    return float((knee[1] - hip[1]) / leg_length)
+
+
+def optional_float(value):
+    """Convert optional CSV values without converting blanks to zero."""
+
+    if value is None or value == "":
+        return None
+
+    try:
+        return float(value)
+    except (ValueError, TypeError):
+        return None
+
+# =========================================================
+# AEGIS-GAIT PDF REPORT ENGINE
+# =========================================================
+
+def calculate_report_metrics(records):
+
+    if not records:
+        raise ValueError("No session records available.")
+
+    def values(field):
+        return [
+            float(row[field])
+            for row in records
+            if row.get(field) is not None
+            and np.isfinite(float(row[field]))
+        ]
+
+    def average(items):
+        return float(np.mean(items)) if items else None
+
+    def maximum(items):
+        return float(max(items)) if items else None
+
+    times = values("Time_Sec")
+    left_angles = values("L_Knee_Angle")
+    right_angles = values("R_Knee_Angle")
+    symmetry = values("Knee_SI_Pct")
+    cadence = [
+        value for value in values("Cadence_SPM")
+        if value > 0
+    ]
+
+    left_rom = values("L_Peak_ROM")
+    right_rom = values("R_Peak_ROM")
+    visibility = values("Pose_Visibility")
+
+    bilateral_samples = sum(
+        row.get("L_Knee_Angle") is not None
+        and row.get("R_Knee_Angle") is not None
+        for row in records
+    )
+
+    bilateral = (
+        bilateral_samples / len(records)
+    ) * 100
+
+    required_fields = [
+        "Time_Sec",
+        "Steps",
+        "Cadence_SPM",
+        "Knee_SI_Pct"
+    ]
+
+    available = sum(
+        row.get(field) is not None
+        for row in records
+        for field in required_fields
+    )
+
+    completeness = (
+        available / (len(records) * len(required_fields))
+    ) * 100
+
+    mean_visibility = average(visibility)
+
+    if mean_visibility is not None:
+        visibility_score = max(
+            0.0,
+            min(100.0, mean_visibility * 100)
+        )
+
+        quality_score = (
+            visibility_score * 0.50
+            + bilateral * 0.30
+            + completeness * 0.20
+        )
+
+        quality_status = (
+            "HIGH" if quality_score >= 85
+            else "MODERATE" if quality_score >= 70
+            else "LIMITED"
+        )
+    else:
+        visibility_score = None
+        quality_score = None
+        quality_status = "NOT ASSESSABLE"
+
+    duration = (
+        max(times) - min(times)
+        if times else None
+    )
+
+    return {
+        "samples": len(records),
+        "duration": duration,
+        "steps": maximum(values("Steps")),
+        "cadence": average(cadence),
+        "mean_si": average(symmetry),
+        "left_mean_angle": average(left_angles),
+        "right_mean_angle": average(right_angles),
+        "left_max_rom": maximum(left_rom),
+        "right_max_rom": maximum(right_rom),
+        "mean_visibility": mean_visibility,
+        "visibility_score": visibility_score,
+        "bilateral": bilateral,
+        "completeness": completeness,
+        "quality_score": quality_score,
+        "quality_status": quality_status
+    }
+
+
+def generate_gait_pdf(filename, patient_name, records):
+
+    metrics = calculate_report_metrics(records)
+
+    buffer = BytesIO()
+
+    document = SimpleDocTemplate(
+        buffer,
+        pagesize=A4,
+        rightMargin=18 * mm,
+        leftMargin=18 * mm,
+        topMargin=20 * mm,
+        bottomMargin=20 * mm,
+        title="AEGIS-GAIT Biomechanical Analysis Report",
+        author="AEGIS-GAIT Research System"
+    )
+
+    styles = getSampleStyleSheet()
+
+    styles.add(ParagraphStyle(
+        name="ReportTitle",
+        parent=styles["Title"],
+        fontSize=21,
+        leading=27,
+        alignment=TA_CENTER,
+        textColor=colors.HexColor("#087E9B"),
+        spaceAfter=8
+    ))
+
+    styles.add(ParagraphStyle(
+        name="ReportSubtitle",
+        parent=styles["Normal"],
+        fontSize=9,
+        alignment=TA_CENTER,
+        textColor=colors.HexColor("#52616B"),
+        spaceAfter=18
+    ))
+
+    styles.add(ParagraphStyle(
+        name="SectionHeading",
+        parent=styles["Heading2"],
+        fontSize=12,
+        leading=16,
+        textColor=colors.HexColor("#087E9B"),
+        spaceBefore=14,
+        spaceAfter=7
+    ))
+
+    styles.add(ParagraphStyle(
+        name="ReportBody",
+        parent=styles["BodyText"],
+        fontSize=9,
+        leading=14,
+        spaceAfter=7
+    ))
+
+    styles.add(ParagraphStyle(
+        name="Disclaimer",
+        parent=styles["BodyText"],
+        fontSize=9,
+        leading=15,
+        borderColor=colors.HexColor("#D18B35"),
+        borderWidth=0.7,
+        borderPadding=9,
+        backColor=colors.HexColor("#FFF8EC"),
+        spaceBefore=8,
+        spaceAfter=10
+    ))
+
+    story = []
+
+    def section(title):
+        story.append(
+            Paragraph(title, styles["SectionHeading"])
+        )
+
+    def paragraph(text):
+        story.append(
+            Paragraph(str(text), styles["ReportBody"])
+        )
+
+    def make_table(rows, widths=None):
+
+        table = Table(
+            rows,
+            colWidths=widths,
+            repeatRows=1
+        )
+
+        table.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0),
+             colors.HexColor("#087E9B")),
+            ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+            ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+            ("FONTNAME", (0, 1), (-1, -1), "Helvetica"),
+            ("FONTSIZE", (0, 0), (-1, -1), 8),
+            ("GRID", (0, 0), (-1, -1), 0.4,
+             colors.HexColor("#D5DEE3")),
+            ("ROWBACKGROUNDS", (0, 1), (-1, -1),
+             [colors.white, colors.HexColor("#F1F6F8")]),
+            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ("LEFTPADDING", (0, 0), (-1, -1), 7),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 7),
+            ("TOPPADDING", (0, 0), (-1, -1), 7),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 7)
+        ]))
+
+        story.append(table)
+        story.append(Spacer(1, 8))
+
+    def display(value, suffix="", digits=1):
+
+        if value is None:
+            return "Not available"
+
+        return f"{value:.{digits}f}{suffix}"
+
+    # -----------------------------------------------------
+    # COVER / REPORT IDENTITY
+    # -----------------------------------------------------
+
+    story.append(Spacer(1, 15 * mm))
+
+    story.append(Paragraph(
+        "AEGIS-GAIT",
+        styles["ReportTitle"]
+    ))
+
+    story.append(Paragraph(
+        "COMPUTER-ASSISTED GAIT KINEMATICS ANALYSIS REPORT",
+        styles["ReportSubtitle"]
+    ))
+
+    paragraph(
+        "<b>Report classification:</b> Automated research "
+        "and biomechanical measurement report"
+    )
+
+    paragraph(
+        "<b>Subject:</b> " + patient_name
+    )
+
+    paragraph(
+        "<b>Source session:</b> " + filename
+    )
+
+    paragraph(
+        "<b>Report generated:</b> "
+        + datetime.now().strftime("%d %B %Y, %H:%M:%S")
+    )
+
+    paragraph(
+        "<b>Analysis platform:</b> AEGIS-GAIT "
+        "markerless computer-vision framework"
+    )
+
+    # -----------------------------------------------------
+    # EXECUTIVE SUMMARY
+    # -----------------------------------------------------
+
+    section("1. Executive Summary")
+
+    paragraph(
+        f"This report presents a computer-assisted analysis "
+        f"of a recorded gait session containing "
+        f"{metrics['samples']} valid pose samples. "
+        f"The analysis summarises available temporal and "
+        f"bilateral knee kinematic measurements, alongside "
+        f"recording-quality indicators."
+    )
+
+    paragraph(
+        "The results are descriptive measurements of the "
+        "captured movement and are not a clinical diagnosis."
+    )
+
+    # -----------------------------------------------------
+    # ACQUISITION INFORMATION
+    # -----------------------------------------------------
+
+    section("2. Data Acquisition and Recording Quality")
+
+    acquisition_rows = [
+        ["Parameter", "Result"],
+        ["Recorded pose samples", str(metrics["samples"])],
+        ["Recording duration",
+         display(metrics["duration"], " seconds")],
+        ["Mean landmark visibility",
+         display(metrics["visibility_score"], "%")],
+        ["Bilateral knee-angle coverage",
+         display(metrics["bilateral"], "%")],
+        ["Recorded-field completeness",
+         display(metrics["completeness"], "%")]
+    ]
+
+    make_table(acquisition_rows, [85 * mm, 75 * mm])
+
+    paragraph(
+        "Pose visibility represents the average MediaPipe "
+        "visibility value across the six tracked hip, knee "
+        "and ankle landmarks in recorded samples."
+    )
+
+    # -----------------------------------------------------
+    # SPATIOTEMPORAL ANALYSIS
+    # -----------------------------------------------------
+
+    section("3. Spatiotemporal Analysis")
+
+    temporal_rows = [
+        ["Measurement", "Recorded result"],
+        ["Total detected steps",
+         display(metrics["steps"], "", 0)],
+        ["Mean recorded cadence",
+         display(metrics["cadence"], " steps/min")],
+        ["Recording duration",
+         display(metrics["duration"], " seconds")]
+    ]
+
+    make_table(temporal_rows, [85 * mm, 75 * mm])
+
+    paragraph(
+        "Cadence is summarised using the mean of positive "
+        "cadence values stored in the session. It represents "
+        "the recorded system output rather than an independently "
+        "validated measurement."
+    )
+
+    # -----------------------------------------------------
+    # KINEMATIC ANALYSIS
+    # -----------------------------------------------------
+
+    section("4. Bilateral Knee Kinematic Analysis")
+
+    kinematic_rows = [
+        ["Measurement", "Left", "Right"],
+        [
+            "Mean knee angle",
+            display(metrics["left_mean_angle"], "°"),
+            display(metrics["right_mean_angle"], "°")
+        ],
+        [
+            "Maximum recorded peak ROM",
+            display(metrics["left_max_rom"], "°"),
+            display(metrics["right_max_rom"], "°")
+        ]
+    ]
+
+    make_table(
+        kinematic_rows,
+        [65 * mm, 47.5 * mm, 47.5 * mm]
+    )
+
+    paragraph(
+        "Knee angles are calculated from two-dimensional "
+        "image landmark coordinates. These values are "
+        "projection-dependent estimates and should not be "
+        "treated as equivalent to three-dimensional "
+        "laboratory motion-capture measurements."
+    )
+
+    # -----------------------------------------------------
+    # SYMMETRY ANALYSIS
+    # -----------------------------------------------------
+
+    section("5. Bilateral Symmetry Analysis")
+
+    paragraph(
+        "<b>Mean recorded knee symmetry index:</b> "
+        + display(metrics["mean_si"], "%")
+    )
+
+    paragraph(
+        "The symmetry index describes the relative difference "
+        "between the left and right knee-angle measurements "
+        "using the implemented symmetry calculation. "
+        "It is not a diagnostic threshold and does not "
+        "independently establish abnormal gait."
+    )
+
+    # -----------------------------------------------------
+    # MEASUREMENT QUALITY
+    # -----------------------------------------------------
+
+    section("6. Measurement Quality Assessment")
+
+    quality_rows = [
+        ["Quality component", "Result"],
+        ["Landmark visibility",
+         display(metrics["visibility_score"], "%")],
+        ["Bilateral measurement coverage",
+         display(metrics["bilateral"], "%")],
+        ["Recorded-field completeness",
+         display(metrics["completeness"], "%")],
+        ["Overall quality index",
+         display(metrics["quality_score"], "/100")],
+        ["Quality classification",
+         metrics["quality_status"]]
+    ]
+
+    make_table(quality_rows, [85 * mm, 75 * mm])
+
+    paragraph(
+        "The provisional engineering quality index is calculated "
+        "using the following weighted combination: "
+        "<b>50% landmark visibility, 30% bilateral coverage "
+        "and 20% recorded-field completeness.</b>"
+    )
+
+    paragraph(
+        "The classification describes the completeness and "
+        "tracking characteristics of the recorded data. "
+        "It does not represent measurement accuracy, "
+        "diagnostic confidence or clinical performance."
+    )
+
+    # -----------------------------------------------------
+    # AUTOMATED FINDINGS
+    # -----------------------------------------------------
+
+    section("7. Automated Findings")
+
+    findings = [
+        f"The session contains {metrics['samples']} valid "
+        "pose records.",
+
+        "Bilateral knee-angle measurements were available "
+        f"in {metrics['bilateral']:.1f}% of recorded samples."
+    ]
+
+    if metrics["mean_visibility"] is not None:
+        findings.append(
+            "Mean tracked-landmark visibility was "
+            f"{metrics['visibility_score']:.1f}%."
+        )
+    else:
+        findings.append(
+            "Landmark visibility measurements were unavailable."
+        )
+
+    if metrics["mean_si"] is not None:
+        findings.append(
+            "The recorded mean knee symmetry index was "
+            f"{metrics['mean_si']:.1f}%."
+        )
+
+    for index, finding in enumerate(findings, 1):
+        paragraph(f"{index}. {finding}")
+
+    # -----------------------------------------------------
+    # METHODOLOGY
+    # -----------------------------------------------------
+
+    section("8. Methodology")
+
+    paragraph(
+        "AEGIS-GAIT uses markerless computer vision and "
+        "MediaPipe Pose landmark estimation to obtain "
+        "hip, knee and ankle coordinates from camera frames."
+    )
+
+    paragraph(
+        "OpenCV is used for image acquisition and processing. "
+        "Planar joint angles are calculated from the estimated "
+        "landmark coordinates. Temporal and bilateral "
+        "measurements are summarised from the stored CSV session."
+    )
+
+    paragraph(
+        "The current implementation uses monocular two-dimensional "
+        "image measurements. Camera placement, perspective, "
+        "occlusion, lighting, clothing and out-of-plane motion "
+        "can influence the estimates."
+    )
+
+    # -----------------------------------------------------
+    # CLINICAL LIMITATIONS
+    # -----------------------------------------------------
+
+    section("9. Clinical Limitations and Validation Status")
+
+    disclaimer = (
+        "These measurements describe the recorded movement only. "
+        "They do not establish a gait disorder, pathology, or "
+        "clinical diagnosis. Measurement quality is assessed "
+        "separately using landmark visibility, bilateral "
+        "measurement coverage and recorded-field completeness. "
+        "This quality index is provisional and is not clinical "
+        "accuracy. No diagnostic accuracy estimate is reported "
+        "because the system has not been validated against a "
+        "reference-standard gait analysis method."
+    )
+
+    story.append(Paragraph(
+        disclaimer,
+        styles["Disclaimer"]
+    ))
+
+    paragraph(
+        "<b>Clinical validation status:</b> "
+        "NOT CLINICALLY VALIDATED"
+    )
+
+    # -----------------------------------------------------
+    # CONCLUSION
+    # -----------------------------------------------------
+
+    section("10. Conclusion and Recommendations")
+
+    paragraph(
+        "This report provides a structured summary of the "
+        "available measurements in the selected AEGIS-GAIT "
+        "recording. The results should be interpreted within "
+        "the limitations of monocular two-dimensional pose "
+        "estimation."
+    )
+
+    paragraph(
+        "Further evaluation should include comparison with "
+        "a reference-standard gait analysis system, "
+        "assessment of measurement error, repeatability "
+        "testing, and independent validation on suitable "
+        "participant recordings before clinical performance "
+        "claims are made."
+    )
+
+    paragraph(
+        "<b>Report status:</b> Automated research report. "
+        "Not intended for standalone clinical decision-making."
+    )
+
+    # -----------------------------------------------------
+    # FOOTER
+    # -----------------------------------------------------
+
+    def footer(canvas, doc):
+
+        canvas.saveState()
+
+        canvas.setFont("Helvetica", 7)
+
+        canvas.setFillColor(
+            colors.HexColor("#718096")
+        )
+
+        canvas.drawString(
+            18 * mm,
+            11 * mm,
+            "AEGIS-GAIT | Automated Research Report"
+        )
+
+        canvas.drawRightString(
+            A4[0] - 18 * mm,
+            11 * mm,
+            f"Page {doc.page}"
+        )
+
+        canvas.restoreState()
+
+    document.build(
+        story,
+        onFirstPage=footer,
+        onLaterPages=footer
+    )
+
+    buffer.seek(0)
+
+    return buffer
 
 
 # =========================================================
@@ -235,7 +886,7 @@ def render_holographic_limbs(
 # =========================================================
 # CAMERA INITIALISATION
 # =========================================================
-camera_lock = threading.Lock()
+
 def open_camera(index):
     cap = cv2.VideoCapture(index, cv2.CAP_DSHOW)
 
@@ -277,32 +928,40 @@ def scan_cameras():
 @app.route("/api/camera/select", methods=["POST"])
 def select_camera():
     global camera
+    global latest_raw_frame
+    global latest_raw_sequence
+    global latest_jpeg
+    global latest_jpeg_sequence
 
     data = request.get_json(silent=True) or {}
     index = data.get("index")
 
-    if not isinstance(index, int) or isinstance(index, bool) or not 0 <= index <= 7:
+    if (
+        not isinstance(index, int)
+        or isinstance(index, bool)
+        or not 0 <= index <= 7
+    ):
         return jsonify({"error": "Invalid camera index"}), 400
 
     new_camera = open_camera(index)
 
     if new_camera is None:
-        return jsonify({"error": "Camera could not be opened"}), 400
+        return jsonify({
+            "error": "Camera could not be opened"
+        }), 400
 
     with camera_lock:
         old_camera = camera
         camera = new_camera
 
-    if old_camera is not None:
-        old_camera.release()
+        if old_camera is not None:
+            old_camera.release()
 
     with frame_lock:
-        global latest_raw_frame, latest_raw_sequence
         latest_raw_frame = None
         latest_raw_sequence += 1
 
     with jpeg_lock:
-        global latest_jpeg, latest_jpeg_sequence
         latest_jpeg = None
         latest_jpeg_sequence += 1
 
@@ -310,6 +969,7 @@ def select_camera():
         "status": "connected",
         "camera_index": index
     })
+
 
 # =========================================================
 # THREAD 1: CAMERA CAPTURE
@@ -331,15 +991,11 @@ def camera_capture_worker():
 
     while not shutdown_event.is_set():
 
-        if camera is None or not camera.isOpened():
-            time.sleep(0.2)
-            continue
-
         with camera_lock:
             current_camera = camera
 
-        if current_camera is None:
-            time.sleep(0.1)
+        if current_camera is None or not current_camera.isOpened():
+            time.sleep(0.2)
             continue
 
         success, frame = current_camera.read()
@@ -348,7 +1004,6 @@ def camera_capture_worker():
             time.sleep(0.01)
             continue
 
-        # Resize once, immediately after capture.
         frame = cv2.resize(
             frame,
             (PROCESS_WIDTH, PROCESS_HEIGHT),
@@ -360,7 +1015,6 @@ def camera_capture_worker():
             latest_raw_sequence += 1
 
         capture_counter += 1
-
         elapsed = time.perf_counter() - fps_start
 
         if elapsed >= 1.0:
@@ -388,6 +1042,10 @@ def pose_inference_worker():
     """
 
     global last_step_time
+    global latest_jpeg
+    global latest_jpeg_sequence
+    global left_knee_baseline
+    global right_knee_baseline
 
     last_processed_sequence = -1
     inference_counter = 0
@@ -414,8 +1072,9 @@ def pose_inference_worker():
         height, width = frame.shape[:2]
         current_time = time.time()
 
-        # MediaPipe expects RGB input.
-        rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+        rgb_frame = cv2.cvtColor(
+            frame, cv2.COLOR_BGR2RGB
+        )
         rgb_frame.flags.writeable = False
 
         results = pose.process(rgb_frame)
@@ -439,8 +1098,6 @@ def pose_inference_worker():
             right_knee_lm = landmarks[26]
             right_ankle_lm = landmarks[28]
 
-            # Check all six landmarks because the hip is also
-            # required for knee-angle computation.
             required_landmarks = (
                 left_hip_lm,
                 left_knee_lm,
@@ -485,7 +1142,6 @@ def pose_inference_worker():
                     right_ankle_lm.y
                 ]
 
-                # Convert normalised coordinates to pixels.
                 left_hip_px = (
                     int(left_hip[0] * width),
                     int(left_hip[1] * height)
@@ -515,6 +1171,7 @@ def pose_inference_worker():
                 left_angle = compute_joint_angle(
                     left_hip, left_knee, left_ankle
                 )
+
                 right_angle = compute_joint_angle(
                     right_hip, right_knee, right_ankle
                 )
@@ -522,6 +1179,17 @@ def pose_inference_worker():
                 knee_si = compute_symmetry_index(
                     left_angle, right_angle
                 )
+
+                left_vertical_ratio = normalized_knee_vertical_ratio(
+                    left_hip, left_knee, left_ankle
+                )
+                right_vertical_ratio = normalized_knee_vertical_ratio(
+                    right_hip, right_knee, right_ankle
+                )
+
+                pose_visibility = float(np.mean([
+                    landmark.visibility for landmark in required_landmarks
+                ]))
 
                 step_triggered = False
 
@@ -537,48 +1205,87 @@ def pose_inference_worker():
                         180.0 - right_angle
                     )
 
-                    # Left leg state transition
+                    # Establish/update a stance baseline. Since image y
+                    # increases downwards, the largest ratio represents
+                    # the lowest observed knee position during stance.
+                    if telemetry_state["l_state"] == "STANCE":
+                        if left_knee_baseline is None:
+                            left_knee_baseline = left_vertical_ratio
+                        else:
+                            left_knee_baseline = max(
+                                left_knee_baseline, left_vertical_ratio
+                            )
+
+                    if telemetry_state["r_state"] == "STANCE":
+                        if right_knee_baseline is None:
+                            right_knee_baseline = right_vertical_ratio
+                        else:
+                            right_knee_baseline = max(
+                                right_knee_baseline, right_vertical_ratio
+                            )
+
+                    left_knee_lift = max(
+                        0.0,
+                        (
+                            left_vertical_ratio
+                            if left_knee_baseline is None
+                            else left_knee_baseline
+                        ) - left_vertical_ratio
+                    )
+                    right_knee_lift = max(
+                        0.0,
+                        (
+                            right_vertical_ratio
+                            if right_knee_baseline is None
+                            else right_knee_baseline
+                        ) - right_vertical_ratio
+                    )
+
+                    # LEFT LEG: stance -> swing on a lower knee-lift
+                    # threshold; swing -> stance uses hysteresis release.
                     if (
-                        left_angle < 135.0
-                        and telemetry_state["l_state"] == "STANCE"
+                        telemetry_state["l_state"] == "STANCE"
+                        and left_knee_lift >= KNEE_LIFT_ONSET_RATIO
                     ):
                         telemetry_state["l_state"] = "SWING"
 
                     elif (
-                        left_angle >= 160.0
-                        and telemetry_state["l_state"] == "SWING"
+                        telemetry_state["l_state"] == "SWING"
+                        and left_knee_lift <= KNEE_LIFT_RELEASE_RATIO
                     ):
                         telemetry_state["l_state"] = "STANCE"
 
                         if (
                             current_time - last_step_time
                             >= MIN_STEP_INTERVAL
+                            and not step_triggered
                         ):
                             telemetry_state["step_count"] += 1
                             step_triggered = True
 
-                    # Right leg state transition
+                    # RIGHT LEG
                     if (
-                        right_angle < 135.0
-                        and telemetry_state["r_state"] == "STANCE"
+                        telemetry_state["r_state"] == "STANCE"
+                        and right_knee_lift >= KNEE_LIFT_ONSET_RATIO
                     ):
                         telemetry_state["r_state"] = "SWING"
 
                     elif (
-                        right_angle >= 160.0
-                        and telemetry_state["r_state"] == "SWING"
+                        telemetry_state["r_state"] == "SWING"
+                        and right_knee_lift <= KNEE_LIFT_RELEASE_RATIO
                     ):
                         telemetry_state["r_state"] = "STANCE"
 
                         if (
                             current_time - last_step_time
                             >= MIN_STEP_INTERVAL
+                            and not step_triggered
                         ):
                             telemetry_state["step_count"] += 1
                             step_triggered = True
 
+                    # CADENCE: one accepted landing event updates cadence.
                     if step_triggered:
-
                         if last_step_time > 0.0:
                             interval = current_time - last_step_time
 
@@ -588,10 +1295,7 @@ def pose_inference_worker():
                                 <= MAX_STEP_INTERVAL
                             ):
                                 spm = 60.0 / interval
-
-                                old_cadence = telemetry_state[
-                                    "cadence_spm"
-                                ]
+                                old_cadence = telemetry_state["cadence_spm"]
 
                                 telemetry_state["cadence_spm"] = (
                                     0.6 * old_cadence + 0.4 * spm
@@ -600,6 +1304,16 @@ def pose_inference_worker():
                                 )
 
                         last_step_time = current_time
+
+                    telemetry_state["pose_visibility"] = round(
+                        pose_visibility, 3
+                    )
+                    telemetry_state["l_knee_lift_ratio"] = round(
+                        left_knee_lift, 3
+                    )
+                    telemetry_state["r_knee_lift_ratio"] = round(
+                        right_knee_lift, 3
+                    )
 
                     left_state = telemetry_state["l_state"]
                     right_state = telemetry_state["r_state"]
@@ -612,6 +1326,7 @@ def pose_inference_worker():
                     step_count = telemetry_state["step_count"]
                     cadence = telemetry_state["cadence_spm"]
 
+                # DRAW BIOMECHANICAL OVERLAY
                 render_holographic_limbs(
                     frame,
                     left_hip_px,
@@ -624,7 +1339,16 @@ def pose_inference_worker():
                     right_state
                 )
 
+                # TEMPORAL GAIT EVENT TRACKING
                 if recording:
+
+                    with gait_event_lock:
+                        gait_metrics = gait_event_tracker.update(
+                            current_time,
+                            left_state,
+                            right_state
+                        )
+
                     record = {
                         "Time_Sec": round(
                             current_time - start_session_time, 2
@@ -637,7 +1361,11 @@ def pose_inference_worker():
                         "L_State": left_state,
                         "R_State": right_state,
                         "Steps": step_count,
-                        "Cadence_SPM": round(cadence, 1)
+                        "Cadence_SPM": round(cadence, 1),
+                        "Pose_Visibility": round(pose_visibility, 3),
+                        "L_Knee_Lift_Ratio": round(left_knee_lift, 3),
+                        "R_Knee_Lift_Ratio": round(right_knee_lift, 3),
+                        **gait_metrics
                     }
 
                     with session_lock:
@@ -667,7 +1395,7 @@ def pose_inference_worker():
                 cv2.LINE_AA
             )
 
-        # Inference performance measurement.
+        # INFERENCE PERFORMANCE
         inference_counter += 1
         elapsed = time.perf_counter() - fps_start
 
@@ -688,10 +1416,12 @@ def pose_inference_worker():
                 "l_knee_angle": round(left_angle, 1),
                 "r_knee_angle": round(right_angle, 1),
                 "knee_si": round(knee_si, 1),
-                "legs_visible": legs_visible
+                "legs_visible": legs_visible,
+                "pose_visibility": round(pose_visibility, 3)
+                if legs_visible else 0.0
             })
 
-        # Encode only once per processed frame.
+        # JPEG ENCODING
         encode_success, encoded = cv2.imencode(
             ".jpg",
             frame,
@@ -702,14 +1432,10 @@ def pose_inference_worker():
         )
 
         if encode_success:
-            global latest_jpeg
-            global latest_jpeg_sequence
-
             with jpeg_lock:
                 latest_jpeg = encoded.tobytes()
                 latest_jpeg_sequence = sequence
 
-        # Cap inference rate without delaying camera capture.
         processing_time = time.perf_counter() - loop_start
         remaining = INFERENCE_INTERVAL - processing_time
 
@@ -770,6 +1496,7 @@ def generate_frames():
             current_sequence = latest_jpeg_sequence
 
         if current_jpeg is not None:
+
             if current_sequence != last_sent_sequence:
 
                 last_sent_sequence = current_sequence
@@ -836,13 +1563,18 @@ def get_telemetry():
     return jsonify(snapshot)
 
 
+# =========================================================
+# RESET TELEMETRY
+# =========================================================
+
 @app.route("/api/reset", methods=["POST"])
 def reset_all_telemetry():
     global active_session_log
     global start_session_time
     global last_step_time
+    global left_knee_baseline
+    global right_knee_baseline
 
-    # Stop any active recording.
     with telemetry_lock:
         telemetry_state.update({
             "fps": 0.0,
@@ -856,20 +1588,32 @@ def reset_all_telemetry():
             "step_count": 0,
             "cadence_spm": 0.0,
             "legs_visible": False,
+            "pose_visibility": 0.0,
+            "l_knee_lift_ratio": 0.0,
+            "r_knee_lift_ratio": 0.0,
             "is_recording": False
         })
 
-    # Clear the current session data.
     with session_lock:
         active_session_log.clear()
 
     start_session_time = time.time()
     last_step_time = 0.0
+    left_knee_baseline = None
+    right_knee_baseline = None
+
+    with gait_event_lock:
+        gait_event_tracker.reset(
+            timestamp=start_session_time,
+            left_state="STANCE",
+            right_state="STANCE"
+        )
 
     return jsonify({
         "status": "success",
         "message": "All live telemetry values have been reset."
     })
+
 
 # =========================================================
 # SESSION MANAGEMENT
@@ -880,6 +1624,8 @@ def start_session():
     global active_session_log
     global start_session_time
     global last_step_time
+    global left_knee_baseline
+    global right_knee_baseline
 
     data = request.get_json(silent=True) or {}
 
@@ -899,11 +1645,23 @@ def start_session():
             "cadence_spm": 0.0,
             "l_state": "STANCE",
             "r_state": "STANCE",
+            "pose_visibility": 0.0,
+            "l_knee_lift_ratio": 0.0,
+            "r_knee_lift_ratio": 0.0,
             "is_recording": True
         })
 
     start_session_time = time.time()
     last_step_time = 0.0
+    left_knee_baseline = None
+    right_knee_baseline = None
+
+    with gait_event_lock:
+        gait_event_tracker.reset(
+            timestamp=start_session_time,
+            left_state="STANCE",
+            right_state="STANCE"
+        )
 
     return jsonify({
         "status": "recording_started",
@@ -923,6 +1681,7 @@ def stop_session():
     csv_filename = None
 
     if records:
+
         safe_name = "".join(
             char if char.isalnum() or char in ("-", "_") else "_"
             for char in patient_name
@@ -940,10 +1699,12 @@ def stop_session():
             newline="",
             encoding="utf-8"
         ) as file:
+
             writer = csv.DictWriter(
                 file,
                 fieldnames=records[0].keys()
             )
+
             writer.writeheader()
             writer.writerows(records)
 
@@ -959,18 +1720,38 @@ def stop_session():
 
 @app.route("/api/session/latest")
 def get_latest_session():
+
     with telemetry_lock:
         patient_name = telemetry_state["patient_name"]
 
     with session_lock:
         records = list(active_session_log)
 
-    return jsonify({
-        "patient_name": patient_name,
-        "records": records
-    })
+    # Return active session data when available.
+    if records:
+        return jsonify({
+            "patient_name": patient_name,
+            "records": records
+        })
 
+    # Otherwise retrieve the newest saved CSV.
+    saved_files = glob.glob("gait_*.csv")
 
+    if not saved_files:
+        return jsonify({
+            "patient_name": patient_name,
+            "filename": None,
+            "records": []
+        })
+
+    latest_file = max(
+        saved_files,
+        key=os.path.getmtime
+    )
+
+    return load_specific_session(
+        os.path.basename(latest_file)
+    )
 # =========================================================
 # HISTORICAL SESSION MANAGEMENT
 # =========================================================
@@ -992,7 +1773,10 @@ def list_saved_sessions():
 def load_specific_session(filename):
     clean_name = os.path.basename(filename)
 
-    if not clean_name.startswith("gait_") or not clean_name.endswith(".csv"):
+    if (
+        not clean_name.startswith("gait_")
+        or not clean_name.endswith(".csv")
+    ):
         return jsonify({"error": "Invalid filename"}), 400
 
     if not os.path.exists(clean_name):
@@ -1011,16 +1795,65 @@ def load_specific_session(filename):
 
         for row in reader:
             records.append({
-                "Time_Sec": float(row.get("Time_Sec", 0.0)),
-                "L_Knee_Angle": float(row.get("L_Knee_Angle", 0.0)),
-                "R_Knee_Angle": float(row.get("R_Knee_Angle", 0.0)),
-                "Knee_SI_Pct": float(row.get("Knee_SI_Pct", 0.0)),
-                "L_Peak_ROM": float(row.get("L_Peak_ROM", 0.0)),
-                "R_Peak_ROM": float(row.get("R_Peak_ROM", 0.0)),
+                "Time_Sec": optional_float(
+                    row.get("Time_Sec")
+                ),
+                "L_Knee_Angle": optional_float(
+                    row.get("L_Knee_Angle")
+                ),
+                "R_Knee_Angle": optional_float(
+                    row.get("R_Knee_Angle")
+                ),
+                "Knee_SI_Pct": optional_float(
+                    row.get("Knee_SI_Pct")
+                ),
+                "L_Peak_ROM": optional_float(
+                    row.get("L_Peak_ROM")
+                ),
+                "R_Peak_ROM": optional_float(
+                    row.get("R_Peak_ROM")
+                ),
                 "L_State": row.get("L_State", "STANCE"),
                 "R_State": row.get("R_State", "STANCE"),
-                "Steps": int(row.get("Steps", 0)),
-                "Cadence_SPM": float(row.get("Cadence_SPM", 0.0))
+                "Steps": int(
+                    optional_float(row.get("Steps")) or 0
+                ),
+                "Cadence_SPM": optional_float(
+                    row.get("Cadence_SPM")
+                ),
+                "Pose_Visibility": optional_float(
+                    row.get("Pose_Visibility")
+                ),
+                "L_Knee_Lift_Ratio": optional_float(
+                    row.get("L_Knee_Lift_Ratio")
+                ),
+                "R_Knee_Lift_Ratio": optional_float(
+                    row.get("R_Knee_Lift_Ratio")
+                ),
+
+                # New temporal fields.
+                # Older CSV files remain compatible.
+                "L_Stance_Duration_Sec": optional_float(
+                    row.get("L_Stance_Duration_Sec")
+                ),
+                "L_Swing_Duration_Sec": optional_float(
+                    row.get("L_Swing_Duration_Sec")
+                ),
+                "L_Stride_Duration_Sec": optional_float(
+                    row.get("L_Stride_Duration_Sec")
+                ),
+                "R_Stance_Duration_Sec": optional_float(
+                    row.get("R_Stance_Duration_Sec")
+                ),
+                "R_Swing_Duration_Sec": optional_float(
+                    row.get("R_Swing_Duration_Sec")
+                ),
+                "R_Stride_Duration_Sec": optional_float(
+                    row.get("R_Stride_Duration_Sec")
+                ),
+                "Double_Support_Duration_Sec": optional_float(
+                    row.get("Double_Support_Duration_Sec")
+                )
             })
 
     parts = os.path.splitext(clean_name)[0].split("_")
@@ -1043,6 +1876,155 @@ def load_specific_session(filename):
 
 
 # =========================================================
+# FINAL PDF REPORT ENDPOINT
+# =========================================================
+
+@app.route("/api/reports/pdf/<filename>")
+def download_gait_report(filename):
+
+    clean_name = os.path.basename(filename)
+
+    if (
+        clean_name != filename
+        or not clean_name.startswith("gait_")
+        or not clean_name.endswith(".csv")
+    ):
+        return jsonify({
+            "error": "Invalid session filename"
+        }), 400
+
+    if not os.path.isfile(clean_name):
+        return jsonify({
+            "error": "Session CSV not found"
+        }), 404
+
+    try:
+
+        records = []
+
+        with open(
+            clean_name,
+            mode="r",
+            newline="",
+            encoding="utf-8"
+        ) as file:
+
+            reader = csv.DictReader(file)
+
+            for row in reader:
+
+                records.append({
+                    "Time_Sec": optional_float(
+                        row.get("Time_Sec")
+                    ),
+                    "L_Knee_Angle": optional_float(
+                        row.get("L_Knee_Angle")
+                    ),
+                    "R_Knee_Angle": optional_float(
+                        row.get("R_Knee_Angle")
+                    ),
+                    "Knee_SI_Pct": optional_float(
+                        row.get("Knee_SI_Pct")
+                    ),
+                    "L_Peak_ROM": optional_float(
+                        row.get("L_Peak_ROM")
+                    ),
+                    "R_Peak_ROM": optional_float(
+                        row.get("R_Peak_ROM")
+                    ),
+                    "Steps": optional_float(
+                        row.get("Steps")
+                    ),
+                    "Cadence_SPM": optional_float(
+                        row.get("Cadence_SPM")
+                    ),
+                    "Pose_Visibility": optional_float(
+                        row.get("Pose_Visibility")
+                    )
+                })
+
+        if not records:
+            return jsonify({
+                "error": "Session contains no records"
+            }), 400
+
+        parts = os.path.splitext(clean_name)[0].split("_")
+        name_parts = parts[1:]
+
+        while name_parts and name_parts[-1].isdigit():
+            name_parts.pop()
+
+        patient_name = (
+            " ".join(name_parts)
+            if name_parts
+            else "Anonymous"
+        )
+
+        pdf_buffer = generate_gait_pdf(
+            clean_name,
+            patient_name,
+            records
+        )
+
+        pdf_filename = (
+            os.path.splitext(clean_name)[0]
+            + "_Final_Report.pdf"
+        )
+
+        return send_file(
+            pdf_buffer,
+            mimetype="application/pdf",
+            as_attachment=True,
+            download_name=pdf_filename
+        )
+
+    except (ValueError, OSError, TypeError) as error:
+
+        app.logger.exception(
+            "AEGIS-GAIT PDF report generation failed"
+        )
+
+        return jsonify({
+            "error": str(error)
+        }), 500
+
+# =========================================================
+# GNDD REFERENCE DATASET
+# =========================================================
+
+@app.route("/api/reference/gndd")
+def get_gndd_reference():
+    """
+    Return GNDD participant statistics and research-cohort summaries.
+
+    This endpoint does not modify live camera or telemetry state.
+    """
+
+    try:
+        reference = load_gndd_reference()
+
+        return jsonify({
+            "status": "success",
+            "dataset": reference["dataset"],
+            "version": reference["version"],
+            "source": reference["source"],
+            "total_metadata_subjects": reference[
+                "total_metadata_subjects"
+            ],
+            "loaded_subjects": reference["loaded_subjects"],
+            "missing_subjects": reference["missing_subjects"],
+            "groups": reference["groups"],
+            "subjects": reference["subjects"]
+        })
+
+    except (FileNotFoundError, ValueError, OSError) as error:
+        return jsonify({
+            "status": "error",
+            "message": str(error)
+        }), 500
+
+
+# =========================================================
 # APPLICATION ENTRY POINT
 # =========================================================
 
@@ -1062,8 +2044,9 @@ if __name__ == "__main__":
     finally:
         shutdown_event.set()
 
-        if camera is not None:
-            camera.release()
+        with camera_lock:
+            if camera is not None:
+                camera.release()
 
         pose.close()
 

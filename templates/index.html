@@ -117,18 +117,44 @@
 
     <!-- Tab 2: Kinematic Dossier & Historical Analysis -->
     <main id="tab-dossier" class="tab-content" style="display:none;">
-      <div class="dossier-control-strip glass-card">
-        <div>
-          <h3 id="dossier-patient-tag" style="color:#00e5ff; letter-spacing:1px;">SUBJECT DOSSIER: SUBJECT_01</h3>
-          <p id="dossier-meta-tag" style="font-size:0.75rem; color:#94a3b8; margin-top:4px;">STATUS: NO RECORD LOADED</p>
-        </div>
-        <div class="btn-group">
-          <select id="session-select" class="session-dropdown" onchange="loadSelectedSession(this.value)">
+<div class="dossier-control-strip glass-card">
+
+    <div>
+        <h3 id="dossier-patient-tag"
+            style="color:#00e5ff; letter-spacing:1px;">
+            SUBJECT DOSSIER: SUBJECT
+        </h3>
+
+        <p id="dossier-meta-tag"
+           style="font-size:0.75rem; color:#94a3b8; margin-top:4px;">
+            STATUS: NO RECORD LOADED
+        </p>
+    </div>
+
+    <div class="btn-group">
+
+        <select id="session-select"
+                class="session-dropdown"
+                onchange="loadSelectedSession(this.value)">
             <option value="">-- SELECT PREVIOUS LOG --</option>
-          </select>
-          <button class="btn" onclick="populateSessionDropdown()">REFRESH LOGS</button>
-        </div>
-      </div>
+        </select>
+
+        <button class="btn"
+                type="button"
+                onclick="populateSessionDropdown()">
+            REFRESH LOGS
+        </button>
+
+        <button class="btn"
+                type="button"
+                id="btn-print-report"
+                onclick="downloadFinalReport()">
+            PRINT FINAL REPORT
+        </button>
+
+    </div>
+
+</div>
 
       <div class="dossier-charts-stack">
         <!-- Panel 1: Knee Flexion Waveforms & ROM -->
@@ -196,8 +222,7 @@
     <p class="report-disclaimer">
         The Data Quality Index is a provisional engineering measure based on
         pose visibility, bilateral measurement coverage and recorded-field
-        completeness. It is not clinical confidence, measurement accuracy,
-        diagnostic reliability or a validated clinical score.
+        completeness.
     </p>
 </section>
 
@@ -214,13 +239,8 @@
           <div><span class="sum-label">MEAN LANDMARK VISIBILITY:</span> <span id="sum-visibility" class="sum-val">NOT RECORDED</span></div>
           <div><span class="sum-label">VALID POSE SAMPLES:</span> <span id="sum-samples" class="sum-val">0</span></div>
           <div><span class="sum-label">MEASUREMENT ACCURACY:</span> <span id="sum-accuracy" class="sum-val">NOT ESTABLISHED</span></div>
-          <div><span class="sum-label">VALIDATION STATUS:</span> <span id="sum-validation" class="sum-val">NOT CLINICALLY VALIDATED</span></div>
+          <div><span class="sum-label">VALIDATION STATUS:</span> <span id="sum-validation" class="sum-val">VALIDATION PENDING</span></div>
         </div>
-        <p class="report-disclaimer">
-          Research-use measurement summary. Landmark visibility is a pose-tracking indicator,
-          not diagnostic confidence. Clinical accuracy has not been established against a
-          gold-standard gait laboratory system.
-        </p>
       </div>
 
       <!-- Automated Biomechanical Diagnostic Findings -->
@@ -283,10 +303,6 @@
         </div>
     </div>
 
-    <p class="gndd-disclaimer">
-        Research reference only. Cohort statistics are descriptive and
-        must not be interpreted as validated clinical diagnostic thresholds.
-    </p>
 
 </section>
 
@@ -306,6 +322,62 @@
         loadLatestSession();
       }
     }
+    async function downloadFinalReport() {
+    const sessionSelect = document.getElementById("session-select");
+    const reportButton = document.getElementById("btn-print-report");
+
+    const filename = sessionSelect.value;
+
+    if (!filename) {
+        alert("Please select a recorded session first.");
+        return;
+    }
+
+    const originalText = reportButton.textContent;
+
+    try {
+        reportButton.disabled = true;
+        reportButton.textContent = "GENERATING PDF...";
+
+        const response = await fetch(
+            `/api/reports/pdf/${encodeURIComponent(filename)}`
+        );
+
+        if (!response.ok) {
+            let message = "PDF generation failed.";
+
+            try {
+                const errorData = await response.json();
+                message = errorData.error || message;
+            } catch (_) {}
+
+            throw new Error(message);
+        }
+
+        const pdfBlob = await response.blob();
+        const downloadUrl = URL.createObjectURL(pdfBlob);
+
+        const link = document.createElement("a");
+        link.href = downloadUrl;
+        link.download = filename.replace(/\.csv$/i, "_Final_Report.pdf");
+
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+
+        URL.revokeObjectURL(downloadUrl);
+
+        reportButton.textContent = "REPORT GENERATED";
+
+    } catch (error) {
+        console.error("Final report error:", error);
+        alert(error.message || "Unable to generate the final report.");
+        reportButton.textContent = originalText;
+
+    } finally {
+        reportButton.disabled = false;
+    }
+}
   </script>
 </body>
 </html>

@@ -216,8 +216,141 @@ flowchart TD
 - Historical CSV session selection.
 
 ---
+## 5. GNDD Dataset Integration and Cohort Analysis
 
-## 5. Technology Stack
+AEGIS-GAIT incorporates the Gait in Neurodegenerative Disease Database (GNDD) as an additional research component for retrospective gait-data analysis.
+
+The integration supports processing participant recordings and examining available gait-related measurements across the dataset.
+
+### Dataset Processing Pipeline
+
+```mermaid
+flowchart TD
+    A["GNDD Dataset"] --> B["Participant Recording Files"]
+    B --> C["Data Loading and Parsing"]
+    C --> D["Measurement Extraction"]
+    D --> E["Participant-Level Analysis"]
+    E --> F["Cohort-Level Summaries"]
+    F --> G["Research Dashboard"]
+```
+
+### Research Capabilities
+
+- Dataset participant and recording inspection.
+- Loading and processing of available gait recordings.
+- Participant-level measurement analysis.
+- Cohort-level statistical summaries.
+- Integration of retrospective dataset results into the research dashboard.
+
+**Research distinction:** GNDD analysis is a retrospective dataset workflow. It is separate from live camera-based pose estimation and does not independently establish the clinical validity of AEGIS-GAIT measurements.
+
+---
+
+## 6. Measurement Quality Assessment
+
+AEGIS-GAIT includes a provisional engineering-level measurement quality assessment to describe the completeness and availability of recorded pose measurements.
+
+### Quality Assessment Components
+
+| Component | Description |
+|---|---|
+| Landmark Visibility | Availability and visibility of pose landmarks |
+| Bilateral Coverage | Availability of measurements from both lower limbs |
+| Data Completeness | Completeness of recorded measurement fields |
+| Quality Index | Composite provisional engineering quality indicator |
+
+The quality index is intended to communicate recording quality and measurement availability. It is not a measure of biomechanical accuracy, diagnostic confidence, or clinical validity.
+
+**Important:** A high quality score does not establish that a measurement is accurate or clinically meaningful.
+
+---
+
+## 7. Temporal Gait Measurements
+
+The biomechanical analysis includes temporal measurements derived from detected gait events.
+
+Available research measurements include:
+
+- Detected step count.
+- Estimated cadence.
+- Temporal gait-event information.
+- Bilateral knee-angle measurements.
+- Dynamic knee range of motion.
+- Left-right measurement comparisons.
+
+Measurements depend on camera placement, recording quality, landmark visibility, and the reliability of gait-event detection.
+
+---
+
+## 8. Historical Session Analysis and Reporting
+
+Recorded sessions can be stored as CSV files and subsequently loaded for retrospective analysis.
+
+The historical analysis workflow supports:
+
+- Session identification and selection.
+- Loading previously recorded CSV data.
+- Reconstruction of available kinematic measurements.
+- Historical chart visualisation.
+- Measurement quality assessment.
+- Structured session-level research summaries.
+
+Automated PDF report export remains subject to backend implementation and verification.
+
+---
+
+## 9. Clinical Limitations and Validation Status
+
+AEGIS-GAIT is a research-oriented markerless computer-vision framework. Its measurements describe the movement captured in a recording only.
+
+They do not independently establish a gait disorder, pathology, or clinical diagnosis.
+
+Measurement quality is assessed separately using landmark visibility, bilateral measurement coverage, and recorded-field completeness. The resulting quality index is provisional and is not clinical accuracy.
+
+No diagnostic accuracy estimate is reported because the system has not been validated against a reference-standard gait analysis method.
+
+**Clinical validation status: NOT CLINICALLY VALIDATED**
+
+Further evaluation should include:
+
+- Comparison with a reference-standard gait analysis system.
+- Joint-angle measurement error assessment.
+- Repeatability and reliability testing.
+- Independent participant-level validation.
+- Evaluation of gait-event detection performance.
+- Appropriate validation of any future pathology classification model.
+
+AEGIS-GAIT is not intended for standalone clinical decision-making.
+
+---
+
+## 10. Future Research Directions
+
+- Reference-based biomechanical measurement validation.
+- Improved gait-event detection and temporal analysis.
+- Gait-cycle normalisation.
+- Three-dimensional kinematic modelling.
+- Deep-learning-based gait-pattern classification.
+- Automated pathology assessment research.
+- Independent validation using suitable clinical datasets.
+
+---
+
+## 11. Project Information
+
+| Field | Details |
+|---|---|
+| Project | AEGIS-GAIT |
+| Research Area | Artificial Intelligence and Computer Vision |
+| Application Domain | Biomechanical Gait Analysis |
+| Institution | NIELIT Imphal, Manipur, India |
+| Programme | M.Tech in Artificial Intelligence |
+| Research Stage | Dissertation-I |
+| Clinical Validation | Not clinically validated |
+
+**GitHub Repository:** [Gait-Kinematics-Analysis](https://github.com/Gongmei32/Gait-Kinematics-Analysis)
+
+## 12. Technology Stack
 
 | Component | Technology |
 |---|---|
@@ -234,7 +367,7 @@ flowchart TD
 
 ---
 
-## 6. Project Structure
+## 13. Project Structure
 
 ```text
 Gait-Kinematics-Analysis/
@@ -261,7 +394,7 @@ Gait-Kinematics-Analysis/
 
 ---
 
-## 7. Installation and Setup
+## 14. Installation and Setup
 
 ### Prerequisites
 
@@ -314,7 +447,7 @@ http://127.0.0.1:5000/
 
 ---
 
-## 8. Research Scope and Limitations
+## 15. Research Scope and Limitations
 
 AEGIS-GAIT is a research-oriented framework focused on markerless two-dimensional gait kinematics.
 
@@ -334,7 +467,7 @@ Further validation against reference measurement systems is necessary before mak
 
 ---
 
-## 9. Future Research Directions
+## 16. Future Research Directions
 
 - Improved biomechanical measurement reliability.
 - Gait-cycle normalisation.
@@ -345,7 +478,7 @@ Further validation against reference measurement systems is necessary before mak
 
 ---
 
-## 10. Project Information
+## 17. Project Information
 
 | Field | Details |
 |---|---|

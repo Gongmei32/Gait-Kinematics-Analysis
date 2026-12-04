@@ -1192,3 +1192,82 @@ button {
         font-size: 0.68rem;
     }
 }
+/* =========================================
+   AEGIS-GAIT — FINAL PDF REPORT BUTTON
+========================================= */
+
+#print-report,
+#btn-print-report {
+    display: inline-flex !important;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+
+    padding: 11px 18px;
+    min-height: 40px;
+
+    background: rgba(0, 229, 255, 0.12);
+    color: #00e5ff;
+
+    border: 1px solid #00e5ff;
+    border-radius: 6px;
+
+    font-family: inherit;
+    font-size: 0.78rem;
+    font-weight: 700;
+    letter-spacing: 1px;
+
+    cursor: pointer;
+    transition: all 0.25s ease;
+}
+
+#btn-print-report:hover {
+    background: #00e5ff;
+    color: #06111a;
+    box-shadow: 0 0 16px rgba(0, 229, 255, 0.35);
+    transform: translateY(-1px);
+}
+
+#btn-print-report:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+    transform: none;
+    box-shadow: none;
+}
+/* =========================================
+   FINAL PDF REPORT BUTTON
+========================================= */
+
+#btn-print-report {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+
+    min-width: 160px;
+    min-height: 40px;
+    padding: 10px 16px;
+
+    color: var(--cyan);
+    background: rgba(0, 217, 245, 0.10);
+    border: 1px solid var(--cyan);
+    border-radius: var(--radius-sm);
+
+    font-size: 0.72rem;
+    font-weight: 700;
+    letter-spacing: 0.8px;
+
+    cursor: pointer;
+    white-space: nowrap;
+    transition: all 0.2s ease;
+}
+
+#btn-print-report:hover {
+    color: var(--bg);
+    background: var(--cyan);
+    box-shadow: 0 0 16px rgba(0, 217, 245, 0.3);
+}
+
+#btn-print-report:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}

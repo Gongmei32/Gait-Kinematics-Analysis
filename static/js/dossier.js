@@ -458,7 +458,7 @@ function processAndDisplaySession(result) {
             setText(
                 id,
                 id === "sum-validation"
-                    ? "NOT CLINICALLY VALIDATED"
+                    ? "VALIDATION PENDING"
                     : "NOT RECORDED"
             );
         });

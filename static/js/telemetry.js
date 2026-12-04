@@ -158,6 +158,10 @@ async function toggleSession() {
                 : "SESSION COMPLETE";
 
             recBadge.style.color = "#00d9f5";
+            // Refresh the dossier using the newly saved session.
+if (typeof loadLatestSession === "function") {
+    await loadLatestSession();
+}
         }
 
     } catch (error) {
