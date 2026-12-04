@@ -61,6 +61,7 @@
 
     <span class="record-badge" id="rec-status">STANDBY</span>
 </div>
+      </div>
 
       <div class="workspace-grid">
         <div class="stream-panel glass-card">
@@ -155,41 +156,146 @@
         </div>
       </div>
 
+<!-- Measurement Analysis -->
+<section class="glass-card measurement-analysis-card" id="measurement-analysis">
+    <div class="panel-tag">MEASUREMENT ANALYSIS // DATA QUALITY</div>
+
+    <div class="measurement-quality-overview">
+        <div class="quality-score-card">
+            <span class="sum-label">DATA QUALITY INDEX</span>
+            <div class="quality-score">
+                <span id="quality-score">--</span>
+                <small>/ 100</small>
+            </div>
+            <span id="quality-status" class="sum-val">AWAITING SESSION</span>
+        </div>
+
+        <div class="quality-components">
+            <div class="quality-row">
+                <span>POSE LANDMARK VISIBILITY</span>
+                <strong id="quality-visibility">--</strong>
+            </div>
+            <div class="quality-row">
+                <span>BILATERAL KNEE-ANGLE COVERAGE</span>
+                <strong id="quality-bilateral">--</strong>
+            </div>
+            <div class="quality-row">
+                <span>MEASUREMENT COMPLETENESS</span>
+                <strong id="quality-completeness">--</strong>
+            </div>
+        </div>
+    </div>
+
+    <div class="quality-interpretation">
+        <span class="imp-label">QUALITY INTERPRETATION</span>
+        <p id="quality-interpretation">
+            Load a recorded session to evaluate measurement quality.
+        </p>
+    </div>
+
+    <p class="report-disclaimer">
+        The Data Quality Index is a provisional engineering measure based on
+        pose visibility, bilateral measurement coverage and recorded-field
+        completeness. It is not clinical confidence, measurement accuracy,
+        diagnostic reliability or a validated clinical score.
+    </p>
+</section>
+
       <!-- Clinical Diagnostic Summary Metrics -->
       <div class="glass-card clinical-summary-card">
         <div class="panel-tag">CLINICAL ASSESSMENT SUMMARY</div>
         <div class="summary-metrics-grid">
           <div><span class="sum-label">TOTAL DURATION:</span> <span id="sum-dur" class="sum-val">0.0s</span></div>
-          <div><span class="sum-label">TOTAL STRIDES:</span> <span id="sum-steps" class="sum-val">0</span></div>
+          <div><span class="sum-label">TOTAL STEPS:</span> <span id="sum-steps" class="sum-val">0</span></div>
           <div><span class="sum-label">MEAN CADENCE:</span> <span id="sum-cad" class="sum-val">0.0 SPM</span></div>
           <div><span class="sum-label">MEAN SYMMETRY INDEX:</span> <span id="sum-si" class="sum-val">0.0%</span></div>
           <div><span class="sum-label">L-PEAK ROM:</span> <span id="sum-lrom" class="sum-val">0.0°</span></div>
           <div><span class="sum-label">R-PEAK ROM:</span> <span id="sum-rrom" class="sum-val">0.0°</span></div>
+          <div><span class="sum-label">MEAN LANDMARK VISIBILITY:</span> <span id="sum-visibility" class="sum-val">NOT RECORDED</span></div>
+          <div><span class="sum-label">VALID POSE SAMPLES:</span> <span id="sum-samples" class="sum-val">0</span></div>
+          <div><span class="sum-label">MEASUREMENT ACCURACY:</span> <span id="sum-accuracy" class="sum-val">NOT ESTABLISHED</span></div>
+          <div><span class="sum-label">VALIDATION STATUS:</span> <span id="sum-validation" class="sum-val">NOT CLINICALLY VALIDATED</span></div>
         </div>
+        <p class="report-disclaimer">
+          Research-use measurement summary. Landmark visibility is a pose-tracking indicator,
+          not diagnostic confidence. Clinical accuracy has not been established against a
+          gold-standard gait laboratory system.
+        </p>
       </div>
 
       <!-- Automated Biomechanical Diagnostic Findings -->
       <div class="glass-card diagnosis-card">
-        <div class="panel-tag">AUTOMATED BIOMECHANICAL PATHOLOGY REPORT</div>
+        <div class="panel-tag">STRUCTURED GAIT MEASUREMENT REPORT</div>
         <div class="diagnosis-status-badge" id="diag-badge">EVALUATING SESSION...</div>
         
         <div class="findings-container">
-          <h4 style="color:#fff; margin-bottom: 6px; font-size: 0.85rem;">CLINICAL FINDINGS & OBSERVATIONS:</h4>
+          <h4 style="color:#fff; margin-bottom: 6px; font-size: 0.85rem;">MEASURED FINDINGS & OBSERVATIONS:</h4>
           <ul id="findings-list" class="findings-list">
             <li>Awaiting telemetry records...</li>
           </ul>
 
           <div class="clinical-impression-box">
-            <span class="imp-label">DIAGNOSTIC IMPRESSION / SUSPECTED CONDITION:</span>
+            <span class="imp-label">INTERPRETIVE SUMMARY:</span>
             <p id="diag-impression" class="imp-text">No active log parsed.</p>
           </div>
         </div>
       </div>
+
+<!-- GNDD RESEARCH REFERENCE -->
+<section class="gndd-panel" id="gndd-reference">
+
+    <div class="gndd-panel-header">
+        <div>
+            <div class="gndd-eyebrow">RESEARCH DATABASE // 01</div>
+            <h2>GNDD Cohort Reference</h2>
+            <p>Gait parameter statistics across available participant cohorts.</p>
+        </div>
+
+        <span id="gndd-status" data-state="loading">
+            INITIALISING...
+        </span>
+    </div>
+
+    <div class="gndd-cohort-grid" id="gndd-cohort-grid">
+        <div class="gndd-loading">LOADING COHORT DATA...</div>
+    </div>
+
+    <div class="gndd-chart-section">
+        <div class="gndd-chart-header">
+            <div>
+                <div class="gndd-eyebrow">BIOMECHANICAL ANALYSIS</div>
+                <h3>Cohort Measurement Comparison</h3>
+            </div>
+
+            <select id="gndd-metric-select">
+                <option value="mean_gait_speed_m_s">Gait Speed</option>
+                <option value="left_stride_s">Left Stride Duration</option>
+                <option value="right_stride_s">Right Stride Duration</option>
+                <option value="left_swing_s">Left Swing Duration</option>
+                <option value="right_swing_s">Right Swing Duration</option>
+                <option value="left_stance_s">Left Stance Duration</option>
+                <option value="right_stance_s">Right Stance Duration</option>
+            </select>
+        </div>
+
+        <div class="gndd-chart-container">
+            <canvas id="gndd-comparison-chart"></canvas>
+        </div>
+    </div>
+
+    <p class="gndd-disclaimer">
+        Research reference only. Cohort statistics are descriptive and
+        must not be interpreted as validated clinical diagnostic thresholds.
+    </p>
+
+</section>
+
     </main>
   </div>
 
   <script src="{{ url_for('static', filename='js/telemetry.js') }}"></script>
   <script src="{{ url_for('static', filename='js/dossier.js') }}"></script>
+  <script src="{{ url_for('static', filename='js/gndd.js') }}"></script>
   <script>
     function switchTab(tab) {
       document.getElementById('tab-live').style.display = tab === 'live' ? 'block' : 'none';
